@@ -7,17 +7,29 @@ import (
 )
 
 // Sample is one point of the seqno/byte counters on a node.
+//
+// Cluster-wide writeset bytes through this node = ReplicatedBytes (originated
+// here) + ReceivedBytes (originated elsewhere). Either alone undercounts, so we
+// track both and sum them for any byte rate / delta.
 type Sample struct {
 	At              time.Time `json:"at"`
 	LastCommitted   int64     `json:"lastCommitted"`
 	ReplicatedBytes int64     `json:"replicatedBytes"`
+	ReceivedBytes   int64     `json:"receivedBytes"`
 	Replicated      int64     `json:"replicated"` // writeset count
 }
+
+// TotalBytes is the cluster-wide writeset bytes seen at this node.
+func (s Sample) TotalBytes() int64 { return s.ReplicatedBytes + s.ReceivedBytes }
 
 // Throughput is the write rate derived from two samples.
 type Throughput struct {
 	Node          string  `json:"node"`
 	WindowSeconds float64 `json:"windowSeconds"`
+
+	// Raw window totals (shown as-is, not folded into a single derived number).
+	DeltaSeqno int64 `json:"deltaSeqno"`
+	DeltaBytes int64 `json:"deltaBytes"`
 
 	SeqnoPerSec    float64 `json:"seqnoPerSec"`
 	SeqnoPerHour   float64 `json:"seqnoPerHour"`
@@ -41,8 +53,15 @@ func (c *Client) sampleNode(ctx context.Context, node string) (Sample, error) {
 		At:              time.Now(),
 		LastCommitted:   atoi64Safe(st["wsrep_last_committed"]),
 		ReplicatedBytes: atoi64Safe(st["wsrep_replicated_bytes"]),
+		ReceivedBytes:   atoi64Safe(st["wsrep_received_bytes"]),
 		Replicated:      atoi64Safe(st["wsrep_replicated"]),
 	}, nil
+}
+
+// Sample reads the current seqno/byte counters from a node (exported wrapper
+// for the continuous write-load monitor).
+func (c *Client) Sample(ctx context.Context, node string) (Sample, error) {
+	return c.sampleNode(ctx, node)
 }
 
 // RateBetween computes throughput between two samples.
@@ -52,8 +71,10 @@ func RateBetween(node string, a, b Sample) Throughput {
 	if secs <= 0 {
 		return t
 	}
-	dSeq := float64(b.LastCommitted - a.LastCommitted)
-	dBytes := float64(b.ReplicatedBytes - a.ReplicatedBytes)
+	t.DeltaSeqno = b.LastCommitted - a.LastCommitted
+	t.DeltaBytes = b.TotalBytes() - a.TotalBytes()
+	dSeq := float64(t.DeltaSeqno)
+	dBytes := float64(t.DeltaBytes)
 	t.WritesetsDelta = b.Replicated - a.Replicated
 
 	t.SeqnoPerSec = dSeq / secs

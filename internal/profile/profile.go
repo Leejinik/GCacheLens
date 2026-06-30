@@ -1,5 +1,5 @@
 // Package profile persists Galera cluster connection profiles to
-// ~/.galera-tester/profiles.json. Adapted from the kafka-client profile store.
+// ~/.gcachelens/profiles.json. Adapted from the kafka-client profile store.
 package profile
 
 import (
@@ -77,7 +77,7 @@ type fileLayout struct {
 
 const fileVersion = 1
 
-// Store persists profiles to ~/.galera-tester/profiles.json.
+// Store persists profiles to ~/.gcachelens/profiles.json.
 type Store struct {
 	dir  string
 	path string
@@ -86,7 +86,7 @@ type Store struct {
 
 // New returns a Store rooted at the given home directory.
 func New(homeDir string) (*Store, error) {
-	dir := filepath.Join(homeDir, ".galera-tester")
+	dir := filepath.Join(homeDir, ".gcachelens")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create config dir: %w", err)
 	}

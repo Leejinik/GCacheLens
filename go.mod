@@ -1,4 +1,4 @@
-module galera-tester
+module gcachelens
 
 go 1.25.0
 

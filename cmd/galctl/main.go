@@ -1,10 +1,9 @@
-// Command galctl is the CLI front-end to the galera-tester core. It exercises
+// Command galctl is the CLI front-end to the gcachelens core. It exercises
 // the same internal packages the Wails GUI binds, so the prediction / sizing
 // logic can be validated against a real cluster without the desktop app.
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -12,8 +11,8 @@ import (
 	"os"
 	"time"
 
-	"galera-tester/internal/galera"
-	"galera-tester/internal/profile"
+	"gcachelens/internal/galera"
+	"gcachelens/internal/profile"
 )
 
 func main() {
@@ -34,14 +33,14 @@ func main() {
 		err = cmdPredict(args)
 	case "throughput":
 		err = cmdThroughput(args)
-	case "opcost":
-		err = cmdOpCost(args)
 	case "grastate":
 		err = cmdGrastate(args)
-	case "bench":
-		err = cmdBench(args)
-	case "recommend":
-		err = cmdRecommend(args)
+	case "kill":
+		err = cmdKill(args)
+	case "gap":
+		err = cmdGap(args)
+	case "recover":
+		err = cmdRecover(args)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -66,15 +65,14 @@ Usage:
   galctl status     --profile <name>
   galctl predict    --profile <name> --victim <node> [--donor <node>]
   galctl throughput --profile <name> --node <node> [--window 30s]
-  galctl opcost     --profile <name> --node <node> --label <name> [--count N]
 
-Phase 2 (destructive — profile must be TestOnly):
+Destructive test (profile must be TestOnly):
   galctl grastate   --profile <name> --node <node>
-  galctl bench      --profile <name> --victim <node> --mode ist|sst [--donor <node>]
-                    [--target-gap N] [--grow-timeout 30m] [--recover-timeout 30m] --yes
-  galctl recommend  --bph <bytes/hour> --hours <h> [--margin 1.3]
+  galctl kill       --profile <name> --victim <node> [--donor <node>] --yes
+  galctl gap        --profile <name> --donor <node> --victim-seqno <N> [--watch]
+  galctl recover    --profile <name> --victim <node> --yes
 
-Profiles live in ~/.galera-tester/profiles.json (shareable with the GUI).
+Profiles live in ~/.gcachelens/profiles.json (shareable with the GUI).
 `)
 }
 
@@ -248,44 +246,6 @@ func cmdThroughput(args []string) error {
 	return nil
 }
 
-func cmdOpCost(args []string) error {
-	fs := flag.NewFlagSet("opcost", flag.ExitOnError)
-	name := fs.String("profile", "", "profile name")
-	node := fs.String("node", "", "node to sample")
-	label := fs.String("label", "operation", "operation label")
-	count := fs.Int("count", 1, "how many units you will perform")
-	_ = fs.Parse(args)
-	if *node == "" {
-		return fmt.Errorf("--node is required")
-	}
-	p, err := mustProfile(*name)
-	if err != nil {
-		return err
-	}
-	c := galera.NewClient(p)
-	defer c.Close()
-	ctx := context.Background()
-
-	begin, err := c.BeginOp(ctx, *node)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("기준점 캡처 완료 (seqno=%d). 이제 솔루션에서 '%s' x%d 을 수행하세요.\n",
-		begin.LastCommitted, *label, *count)
-	fmt.Print("완료 후 Enter 를 누르세요... ")
-	bufio.NewReader(os.Stdin).ReadString('\n')
-
-	oc, err := c.EndOp(ctx, *node, begin, *label, *count)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("  '%s' x%d → Δseqno=%d  Δbytes=%s  (%.0fms)\n",
-		oc.Label, oc.Count, oc.DeltaSeqno, humanBytes(oc.DeltaBytes),
-		float64(oc.Elapsed.Milliseconds()))
-	fmt.Printf("  단위당: %.2f seqno  %s/건\n", oc.SeqnoPerUnit, humanBytes(int64(oc.BytesPerUnit)))
-	return nil
-}
-
 func cmdGrastate(args []string) error {
 	fs := flag.NewFlagSet("grastate", flag.ExitOnError)
 	name := fs.String("profile", "", "profile name")
@@ -315,61 +275,106 @@ func cmdGrastate(args []string) error {
 	return nil
 }
 
-func cmdBench(args []string) error {
-	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+func cmdKill(args []string) error {
+	fs := flag.NewFlagSet("kill", flag.ExitOnError)
 	name := fs.String("profile", "", "profile name")
 	victim := fs.String("victim", "", "victim node")
 	donor := fs.String("donor", "", "donor node (default auto)")
-	mode := fs.String("mode", "", "ist | sst")
-	targetGap := fs.Int64("target-gap", 0, "wait until donor advances this many seqno before rejoin")
-	growTO := fs.Duration("grow-timeout", 30*time.Minute, "max wait to grow gap")
-	recoverTO := fs.Duration("recover-timeout", 30*time.Minute, "max wait for Synced")
-	yes := fs.Bool("yes", false, "confirm destructive run")
+	yes := fs.Bool("yes", false, "confirm destructive stop")
 	_ = fs.Parse(args)
-	if *victim == "" || (*mode != "ist" && *mode != "sst") {
-		return fmt.Errorf("--victim and --mode ist|sst are required")
+	if *victim == "" {
+		return fmt.Errorf("--victim is required")
 	}
 	if !*yes {
-		return fmt.Errorf("destructive: stops/starts mariadb on %s. re-run with --yes", *victim)
+		return fmt.Errorf("destructive: stops mariadb on %s. re-run with --yes", *victim)
 	}
 	p, err := mustProfile(*name)
 	if err != nil {
 		return err
 	}
-	if !p.TestOnly {
-		return fmt.Errorf("profile %q is not TestOnly", p.Name)
+	c := galera.NewClient(p)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	r, err := c.KillNode(ctx, *victim, *donor)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("정지됨: victim=%s donor=%s frozen-seqno=%d\n", r.Victim, r.Donor, r.VictimSeqno)
+	fmt.Printf("이제 작업을 진행한 뒤 드리프트를 보려면:\n  galctl gap --profile %s --donor %s --victim-seqno %d --watch\n",
+		*name, r.Donor, r.VictimSeqno)
+	return nil
+}
+
+func cmdGap(args []string) error {
+	fs := flag.NewFlagSet("gap", flag.ExitOnError)
+	name := fs.String("profile", "", "profile name")
+	donor := fs.String("donor", "", "donor node")
+	victimSeqno := fs.Int64("victim-seqno", -1, "frozen victim seqno (from `kill`)")
+	watch := fs.Bool("watch", false, "poll every 3s")
+	_ = fs.Parse(args)
+	if *donor == "" || *victimSeqno < 0 {
+		return fmt.Errorf("--donor and --victim-seqno are required")
+	}
+	p, err := mustProfile(*name)
+	if err != nil {
+		return err
 	}
 	c := galera.NewClient(p)
 	defer c.Close()
 
-	fmt.Printf("trial: victim=%s mode=%s target-gap=%d ...\n", *victim, *mode, *targetGap)
-	res, err := c.RunTrial(context.Background(), galera.TrialOptions{
-		Victim: *victim, Donor: *donor, Mode: galera.RejoinMode(*mode),
-		TargetGapSeqno: *targetGap, GrowTimeout: *growTO, RecoverTimeout: *recoverTO,
-	})
-	// Print whatever we got even on error.
-	fmt.Printf("  donor=%s gcache=%s victimSeqno@kill=%d actualGap=%d\n",
-		res.Donor, humanBytes(res.GCacheSizeBytes), res.VictimSeqnoAtKill, res.ActualGapSeqno)
-	fmt.Printf("  결과: method=%s synced=%v 복구시간=%.1fs\n",
-		res.Recovery.Method, res.Recovery.Synced, res.Recovery.Seconds)
-	if res.Recovery.Evidence != "" {
-		fmt.Printf("  로그근거: %s\n", res.Recovery.Evidence)
+	print1 := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		g, err := c.LiveGap(ctx, *donor, *victimSeqno)
+		if err != nil {
+			return err
+		}
+		method := "IST"
+		if g.WouldSST {
+			method = "SST"
+		}
+		fmt.Printf("[%s] gap=%d seqno (≈%s 쌓임)  남은여유=%d seqno (≈%s)  재기동시=%s\n",
+			method, g.GapSeqno, humanBytes(int64(float64(g.GapSeqno)*g.BytesPerSeqno)),
+			g.HeadroomSeqno, humanBytes(g.HeadroomBytes), method)
+		return nil
 	}
-	return err
+	if !*watch {
+		return print1()
+	}
+	for {
+		if err := print1(); err != nil {
+			return err
+		}
+		time.Sleep(3 * time.Second)
+	}
 }
 
-func cmdRecommend(args []string) error {
-	fs := flag.NewFlagSet("recommend", flag.ExitOnError)
-	bph := fs.Float64("bph", 0, "bytes per hour (from throughput/opcost)")
-	hours := fs.Float64("hours", 2, "target IST outage window (hours)")
-	margin := fs.Float64("margin", 1.3, "safety margin factor")
+func cmdRecover(args []string) error {
+	fs := flag.NewFlagSet("recover", flag.ExitOnError)
+	name := fs.String("profile", "", "profile name")
+	victim := fs.String("victim", "", "victim node")
+	yes := fs.Bool("yes", false, "confirm start")
 	_ = fs.Parse(args)
-	if *bph <= 0 {
-		return fmt.Errorf("--bph (bytes/hour) is required")
+	if *victim == "" {
+		return fmt.Errorf("--victim is required")
 	}
-	r := galera.RecommendGCache(*bph, *hours, *margin)
-	fmt.Printf("권장 gcache.size = %s  (= %s/hr × %.1fh × %.2f)\n",
-		humanBytes(r.RecommendedBytes), humanBytes(int64(r.BytesPerHour)), r.TargetHours, r.MarginFactor)
+	if !*yes {
+		return fmt.Errorf("starts mariadb on %s (rejoin). re-run with --yes", *victim)
+	}
+	p, err := mustProfile(*name)
+	if err != nil {
+		return err
+	}
+	c := galera.NewClient(p)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := c.StartVictim(ctx, *victim); err != nil {
+		return err
+	}
+	fmt.Printf("%s 기동 요청 완료 — 재조인 중. `galctl status` 로 Synced 확인하세요.\n", *victim)
 	return nil
 }
 

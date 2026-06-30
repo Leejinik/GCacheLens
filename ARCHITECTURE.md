@@ -5,7 +5,7 @@
 ```
 main.go / app.go ........ Wails 부트스트랩 + IPC 표면 (exported App 메서드 → TS 바인딩)
 cmd/galctl ............. 같은 internal 패키지를 쓰는 CLI (GUI 없이 검증 가능)
-internal/profile ....... 클러스터 프로파일 저장/공유 (~/.galera-tester/profiles.json)
+internal/profile ....... 클러스터 프로파일 저장/공유 (~/.gcachelens/profiles.json)
 internal/galera ........ Wails 비의존 코어 도메인
 ```
 

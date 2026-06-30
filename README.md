@@ -1,4 +1,4 @@
-# galera-tester
+# GCacheLens
 
 MariaDB **Galera Cluster**의 노드 장애 복구가 **IST**(증분, 빠름)로 갈지 **SST**(전체, 느림)로 갈지
 예측하고, 실제로 측정해서 **현장 규모별 최적 `gcache.size`를 산정**하는 테스트 도구.
@@ -27,7 +27,7 @@ gcache가 버티는 양은 `gcache.size`(+`keep_pages_size`) ÷ **평균 writese
 
 ```bash
 # GUI (Wails)
-wails build          # → build/bin/galera-tester.exe
+wails build          # → build/bin/gcachelens.exe
 
 # CLI
 go build -o galctl.exe ./cmd/galctl
@@ -37,7 +37,7 @@ go build -o galctl.exe ./cmd/galctl
 
 ## CLI 사용 (`galctl`)
 
-프로파일은 `~/.galera-tester/profiles.json`에 저장되며 GUI와 공유된다.
+프로파일은 `~/.gcachelens/profiles.json`에 저장되며 GUI와 공유된다.
 
 ```bash
 galctl profiles import cluster.json     # 프로파일 등록

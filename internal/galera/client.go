@@ -11,7 +11,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
-	"galera-tester/internal/profile"
+	"gcachelens/internal/profile"
 )
 
 // Client owns a *sql.DB per node for a single cluster profile. The same

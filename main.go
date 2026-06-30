@@ -19,7 +19,7 @@ func main() {
 	app.version = Version
 
 	err := wails.Run(&options.App{
-		Title:  "Galera IST/SST Tester",
+		Title:  "GCacheLens — Galera IST/SST",
 		Width:  1280,
 		Height: 860,
 		AssetServer: &assetserver.Options{

@@ -7,14 +7,16 @@ import (
 	"sync"
 	"time"
 
-	"galera-tester/internal/galera"
-	"galera-tester/internal/profile"
+	"gcachelens/internal/galera"
+	"gcachelens/internal/profile"
+	"gcachelens/internal/results"
 )
 
 // App is the Wails root. Every exported method becomes callable from React.
 type App struct {
 	ctx      context.Context
 	profiles *profile.Store
+	results  *results.Store
 	version  string
 
 	mu      sync.Mutex
@@ -30,7 +32,11 @@ func NewApp() *App {
 	if err != nil {
 		fmt.Println("profile store init failed:", err)
 	}
-	return &App{profiles: store, clients: map[string]*galera.Client{}}
+	rstore, err := results.New(home)
+	if err != nil {
+		fmt.Println("results store init failed:", err)
+	}
+	return &App{profiles: store, results: rstore, clients: map[string]*galera.Client{}}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -139,6 +145,22 @@ func (a *App) ClusterStatus(profileID string) ([]galera.NodeStatus, error) {
 	return out, nil
 }
 
+// SampleCluster reads the current seqno/byte counters from the first live node,
+// for the continuous write-load monitor.
+func (a *App) SampleCluster(profileID string) (galera.Sample, error) {
+	c, err := a.clientFor(profileID)
+	if err != nil {
+		return galera.Sample{}, err
+	}
+	node, err := c.FirstLiveNode()
+	if err != nil {
+		return galera.Sample{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+	defer cancel()
+	return c.Sample(ctx, node)
+}
+
 // Predict answers "if I kill <victim> now, IST or SST?" (non-destructive).
 func (a *App) Predict(profileID, victim, donor string) (galera.Verdict, error) {
 	c, err := a.clientFor(profileID)
@@ -162,44 +184,22 @@ func (a *App) MeasureThroughput(profileID, node string, windowMs int) (galera.Th
 	return c.MeasureThroughput(ctx, node, win)
 }
 
-// BeginOp captures a baseline before the operator performs a real operation.
-func (a *App) BeginOp(profileID, node string) (galera.Sample, error) {
+// --- Destructive test (SSH stop + live drift monitor, TestOnly) ---------
+
+// KillNode stops the victim's mariadb over SSH and returns its frozen position.
+// Destructive — the profile must be TestOnly.
+func (a *App) KillNode(profileID, victim, donor string) (galera.KillResult, error) {
 	c, err := a.clientFor(profileID)
 	if err != nil {
-		return galera.Sample{}, err
+		return galera.KillResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
 	defer cancel()
-	return c.BeginOp(ctx, node)
+	return c.KillNode(ctx, victim, donor)
 }
 
-// EndOp captures the delta after the operator finishes. `begin` is the value
-// returned from BeginOp, round-tripped through the frontend.
-func (a *App) EndOp(profileID, node string, begin galera.Sample, label string, count int) (galera.OpCost, error) {
-	c, err := a.clientFor(profileID)
-	if err != nil {
-		return galera.OpCost{}, err
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-	defer cancel()
-	return c.EndOp(ctx, node, begin, label, count)
-}
-
-// --- Phase 2: benchmark harness (destructive, TestOnly) -----------------
-
-// ReadGrastate reads grastate.dat over SSH (for a down node's frozen position).
-func (a *App) ReadGrastate(profileID, node string) (galera.Grastate, error) {
-	c, err := a.clientFor(profileID)
-	if err != nil {
-		return galera.Grastate{}, err
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-	defer cancel()
-	return c.ReadGrastate(ctx, node)
-}
-
-// LiveGap reports the current distance of a frozen victim seqno from the donor
-// head — used to watch a stopped node approach the IST threshold.
+// LiveGap reports how far the stopped victim has drifted from the donor's gcache
+// (poll this on a ticker while load runs).
 func (a *App) LiveGap(profileID, donor string, victimSeqno int64) (galera.Gap, error) {
 	c, err := a.clientFor(profileID)
 	if err != nil {
@@ -210,26 +210,84 @@ func (a *App) LiveGap(profileID, donor string, victimSeqno int64) (galera.Gap, e
 	return c.LiveGap(ctx, donor, victimSeqno)
 }
 
-// RunBenchTrial performs one kill→(grow gap)→rejoin→measure trial. Destructive;
-// the profile must be TestOnly. Long-running — give it a generous frontend wait.
-func (a *App) RunBenchTrial(profileID, victim, donor, mode string, targetGap int64, growTimeoutSec, recoverTimeoutSec int) (galera.BenchResult, error) {
+// StartRecovery starts the victim again (it rejoins via IST or SST) and returns
+// the error-log baseline line for PollRecovery. The frontend stamps the start
+// time and polls PollRecovery once per second until Synced to time the rejoin.
+func (a *App) StartRecovery(profileID, victim string) (int, error) {
 	c, err := a.clientFor(profileID)
 	if err != nil {
-		return galera.BenchResult{}, err
+		return 0, err
 	}
-	o := galera.TrialOptions{
-		Victim:         victim,
-		Donor:          donor,
-		Mode:           galera.RejoinMode(mode),
-		TargetGapSeqno: targetGap,
-		GrowTimeout:    time.Duration(growTimeoutSec) * time.Second,
-		RecoverTimeout: time.Duration(recoverTimeoutSec) * time.Second,
-	}
-	// No outer timeout: a trial may legitimately take hours (large SST).
-	return c.RunTrial(a.ctx, o)
+	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
+	defer cancel()
+	return c.StartRecovery(ctx, victim)
 }
 
-// RecommendGCache sizes gcache from a measured write rate and a target outage.
-func (a *App) RecommendGCache(bytesPerHour, targetHours, marginFactor float64) galera.GCacheRecommendation {
-	return galera.RecommendGCache(bytesPerHour, targetHours, marginFactor)
+// PollRecovery reports the rejoining victim's current state + detected method.
+func (a *App) PollRecovery(profileID, victim string, baselineLine int) (galera.RecoveryStatus, error) {
+	c, err := a.clientFor(profileID)
+	if err != nil {
+		return galera.RecoveryStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return c.PollRecovery(ctx, victim, baselineLine), nil
 }
+
+// ReadGrastate reads grastate.dat over SSH (frozen position of a down node).
+func (a *App) ReadGrastate(profileID, node string) (galera.Grastate, error) {
+	c, err := a.clientFor(profileID)
+	if err != nil {
+		return galera.Grastate{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return c.ReadGrastate(ctx, node)
+}
+
+// StartSSTTest forces a full SST (wipe grastate.dat + galera.cache, then start)
+// and returns the log baseline for PollRecovery. Destructive — TestOnly.
+func (a *App) StartSSTTest(profileID, victim string) (int, error) {
+	c, err := a.clientFor(profileID)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
+	defer cancel()
+	return c.StartSSTTest(ctx, victim)
+}
+
+// DataDirSize returns the node's datadir size in bytes (du -sb) for SST-time
+// prediction. Read-only.
+func (a *App) DataDirSize(profileID, node string) (int64, error) {
+	c, err := a.clientFor(profileID)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+	return c.DataDirSize(ctx, node)
+}
+
+// NICSpeed returns the link speed of victim's NIC on the path to peer (donor).
+func (a *App) NICSpeed(profileID, node, peerNode string) (galera.NICInfo, error) {
+	c, err := a.clientFor(profileID)
+	if err != nil {
+		return galera.NICInfo{}, err
+	}
+	peer, ok := c.Profile().NodeByName(peerNode)
+	if !ok {
+		return galera.NICInfo{}, fmt.Errorf("peer node %q not in profile", peerNode)
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return c.NICSpeed(ctx, node, peer.Host)
+}
+
+// --- Results ------------------------------------------------------------
+
+func (a *App) ListResults() ([]results.Result, error) { return a.results.List() }
+
+func (a *App) SaveResult(r results.Result) (results.Result, error) { return a.results.Save(r) }
+
+func (a *App) DeleteResult(id string) error { return a.results.Delete(id) }
