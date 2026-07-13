@@ -1,6 +1,11 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
 import * as App from '../wailsjs/go/main/App'
+import {updater} from '../wailsjs/go/models'
 import {Markdown} from './markdown'
+
+// Guards the mount-once startup effect against React 18 StrictMode double-invoke
+// so AutoUpdate() (which may apply + quit) runs at most once per process.
+let autoApplyFired = false
 
 // ---- Loosely-typed mirrors of the Go structs (Wails sends plain JSON) ----
 type Node = { name: string; host: string; mysqlPort: number; sshPort: number; role: string }
@@ -81,6 +86,46 @@ export default function AppRoot() {
   const [err, setErr] = useState<string>('')
   const [manual, setManual] = useState<string | null>(null)
 
+  // Auto-update UI state.
+  const [version, setVersion] = useState<string>('')
+  const [manualUpdate, setManualUpdate] = useState<updater.UpdateInfo | null>(null)
+  const [applying, setApplying] = useState<string | null>(null)
+  const [releaseNotes, setReleaseNotes] = useState<{version: string; notes: string} | null>(null)
+
+  // Mount-once: show version, pop any stashed release notes, then run the
+  // guarded silent auto-update path.
+  useEffect(() => {
+    if (autoApplyFired) return
+    autoApplyFired = true
+    ;(async () => {
+      try { const v = await App.GetCurrentVersion(); if (v) setVersion(v) } catch {}
+      try {
+        const notes = await App.GetPendingReleaseNotes()
+        if (notes?.version) setReleaseNotes({version: notes.version, notes: notes.notes ?? ''})
+      } catch {}
+      try {
+        const r = await App.AutoUpdate()
+        if (r?.applying) setApplying('업데이트 적용 중… ' + (r.info?.latestVersion ?? ''))
+        else if (r?.blocked && r.info) setManualUpdate(r.info)
+      } catch {}
+    })()
+  }, [])
+
+  const applyManualUpdate = async () => {
+    if (!manualUpdate) return
+    try {
+      setApplying('업데이트 적용 중… ' + (manualUpdate.latestVersion ?? ''))
+      await App.ApplyUpdate(manualUpdate)
+    } catch (e: any) {
+      setErr(String(e)); setApplying(null)
+    }
+  }
+
+  const dismissReleaseNotes = async () => {
+    setReleaseNotes(null)
+    try { await App.MarkReleaseNotesSeen() } catch {}
+  }
+
   // Continuous write-load monitor — runs the whole time a profile is selected,
   // regardless of which tab is shown.
   const [monitor, setMonitor] = useState<MonitorData | null>(null)
@@ -140,6 +185,29 @@ export default function AppRoot() {
       <div className="sidebar">
         <h1>GCacheLens</h1>
         <p className="subtitle">IST / SST 예측 · 사이징</p>
+        {version && (
+          <div style={{fontSize: 11, color: '#8b93a7', margin: '-4px 0 8px'}}>
+            버전 {version}
+          </div>
+        )}
+        {applying && (
+          <div style={{
+            fontSize: 12, background: '#1f6feb22', border: '1px solid #1f6feb',
+            color: '#8ab4ff', borderRadius: 6, padding: '6px 8px', marginBottom: 8,
+          }}>{applying}</div>
+        )}
+        {!applying && manualUpdate && (
+          <button
+            onClick={applyManualUpdate}
+            title="클릭하면 지금 업데이트합니다"
+            style={{
+              width: '100%', fontSize: 12, cursor: 'pointer',
+              background: '#2ea04322', border: '1px solid #2ea043', color: '#5fd97a',
+              borderRadius: 6, padding: '6px 8px', marginBottom: 8, textAlign: 'left',
+            }}>
+            🔔 새 버전 {manualUpdate.latestVersion} (수동 업데이트)
+          </button>
+        )}
         {profiles.map(p => (
           <div key={p.id} className={'profile-item' + (p.id === selId ? ' active' : '')}
                onClick={() => setSelId(p.id)}>
@@ -172,6 +240,20 @@ export default function AppRoot() {
           <ProfileEditor key={selId || 'new'} initial={selected} onSaved={async (id) => { await reload(); setSelId(id); setTab('dash') }}
                          onDeleted={async () => { setSelId(''); await reload() }} onErr={setErr}/>}
       </div>
+
+      {releaseNotes && (
+        <div className="modal-overlay" onClick={dismissReleaseNotes}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2 style={{margin: 0}}>🎉 업데이트 완료 — {releaseNotes.version}</h2>
+              <button className="secondary" onClick={dismissReleaseNotes}>닫기 ✕</button>
+            </div>
+            <div className="modal-body markdown">
+              <Markdown text={releaseNotes.notes || '(릴리스 노트가 없습니다)'}/>
+            </div>
+          </div>
+        </div>
+      )}
 
       {manual !== null && (
         <div className="modal-overlay" onClick={() => setManual(null)}>

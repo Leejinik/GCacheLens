@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"gcachelens/internal/galera"
 	"gcachelens/internal/profile"
 	"gcachelens/internal/results"
+	"gcachelens/internal/updater"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // App is the Wails root. Every exported method becomes callable from React.
@@ -18,6 +23,7 @@ type App struct {
 	profiles *profile.Store
 	results  *results.Store
 	version  string
+	updater  *updater.Updater
 
 	mu      sync.Mutex
 	clients map[string]*galera.Client // keyed by profileID
@@ -43,6 +49,18 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	if a.version == "" {
 		a.version = "dev"
+	}
+	home, _ := os.UserHomeDir()
+	cfgDir := filepath.Join(home, ".gcachelens")
+	a.updater = updater.New(updater.Config{
+		Owner:          "Leejinik",
+		Repo:           "GCacheLens",
+		AssetName:      "GCacheLens.exe",
+		CurrentVersion: a.version,
+		ConfigDir:      cfgDir,
+	})
+	if exe, err := os.Executable(); err == nil {
+		a.updater.CleanupLeftovers(exe)
 	}
 }
 
@@ -291,3 +309,82 @@ func (a *App) ListResults() ([]results.Result, error) { return a.results.List() 
 func (a *App) SaveResult(r results.Result) (results.Result, error) { return a.results.Save(r) }
 
 func (a *App) DeleteResult(id string) error { return a.results.Delete(id) }
+
+// --- Auto-update --------------------------------------------------------
+
+// GetCurrentVersion returns the build-time version (or "dev" for local builds).
+func (a *App) GetCurrentVersion() string {
+	if a.updater == nil {
+		return a.version
+	}
+	return a.updater.CurrentVersion()
+}
+
+// CheckForUpdate queries GitHub Releases for a newer build. Pure check — it
+// does NOT record an auto-apply attempt.
+func (a *App) CheckForUpdate() (updater.UpdateInfo, error) {
+	if a.updater == nil {
+		return updater.UpdateInfo{CurrentVersion: a.version}, nil
+	}
+	return a.updater.Check(a.ctx)
+}
+
+// ApplyUpdate downloads the new exe, stashes the release notes, swaps the
+// binary in place, and quits the app — the relaunched (new) binary shows the
+// release notes once on startup. This is the manual/unguarded path.
+func (a *App) ApplyUpdate(info updater.UpdateInfo) error {
+	if a.updater == nil {
+		return errors.New("updater not initialised")
+	}
+	if err := a.updater.Apply(a.ctx, info); err != nil {
+		return err
+	}
+	// Hand off. Quit in a goroutine so this call can return cleanly to the
+	// frontend before the runtime shuts down.
+	go wailsruntime.Quit(a.ctx)
+	return nil
+}
+
+// GetPendingReleaseNotes returns release notes stashed by the previous version
+// right before it triggered the update, iff they belong to the current binary
+// version. Returns nil when there's nothing to show.
+func (a *App) GetPendingReleaseNotes() *updater.PendingNotes {
+	if a.updater == nil {
+		return nil
+	}
+	notes, ok, _ := a.updater.LoadPendingNotes()
+	if !ok {
+		return nil
+	}
+	return &notes
+}
+
+// MarkReleaseNotesSeen deletes the stashed notes file so it won't pop again.
+func (a *App) MarkReleaseNotesSeen() error {
+	if a.updater == nil {
+		return nil
+	}
+	return a.updater.ClearPendingNotes()
+}
+
+// AutoUpdate is the GUARDED silent startup path. It checks, then only applies
+// if the loop guard green-lights (ShouldAutoApply caps repeated non-converging
+// attempts at maxAutoTries). On a blocked/available update it returns
+// Blocked=true so the frontend can show a manual "new version" badge.
+func (a *App) AutoUpdate() updater.AutoUpdateResult {
+	if a.updater == nil {
+		return updater.AutoUpdateResult{}
+	}
+	info, err := a.updater.Check(a.ctx)
+	if err != nil || !info.Available {
+		return updater.AutoUpdateResult{Info: info}
+	}
+	if !a.updater.ShouldAutoApply(info) {
+		return updater.AutoUpdateResult{Blocked: true, Info: info}
+	}
+	if err := a.updater.Apply(a.ctx, info); err != nil {
+		return updater.AutoUpdateResult{Blocked: true, Info: info}
+	}
+	go wailsruntime.Quit(a.ctx)
+	return updater.AutoUpdateResult{Applying: true, Info: info}
+}
