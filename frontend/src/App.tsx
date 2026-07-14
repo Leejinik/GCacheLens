@@ -98,15 +98,20 @@ export default function AppRoot() {
     if (autoApplyFired) return
     autoApplyFired = true
     ;(async () => {
+      // One-time notice: auto-update changed to notify-only due to the corporate
+      // EDR policy. Fire-and-forget (native dialog, self-guarded to show once).
+      App.ShowUpdateModeNoticeOnce().catch(() => {})
       try { const v = await App.GetCurrentVersion(); if (v) setVersion(v) } catch {}
       try {
         const notes = await App.GetPendingReleaseNotes()
         if (notes?.version) setReleaseNotes({version: notes.version, notes: notes.notes ?? ''})
       } catch {}
+      // Notify-only update check: if a newer build exists, show a manual
+      // "download" pill. We never self-replace the running exe — endpoint
+      // security (EDR) quarantines self-updating binaries.
       try {
         const r = await App.AutoUpdate()
-        if (r?.applying) setApplying('업데이트 적용 중… ' + (r.info?.latestVersion ?? ''))
-        else if (r?.blocked && r.info) setManualUpdate(r.info)
+        if (r?.info?.available) setManualUpdate(r.info)
       } catch {}
     })()
   }, [])
@@ -114,10 +119,10 @@ export default function AppRoot() {
   const applyManualUpdate = async () => {
     if (!manualUpdate) return
     try {
-      setApplying('업데이트 적용 중… ' + (manualUpdate.latestVersion ?? ''))
-      await App.ApplyUpdate(manualUpdate)
+      setApplying('브라우저에서 다운로드 페이지를 엽니다… ' + (manualUpdate.latestVersion ?? ''))
+      await App.ApplyUpdate(manualUpdate) // opens the GitHub release page (no self-replace)
     } catch (e: any) {
-      setErr(String(e)); setApplying(null)
+      setErr(typeof e === 'string' ? e : (e?.message ?? '다운로드 페이지 열기 실패')); setApplying(null)
     }
   }
 
@@ -199,13 +204,13 @@ export default function AppRoot() {
         {!applying && manualUpdate && (
           <button
             onClick={applyManualUpdate}
-            title="클릭하면 지금 업데이트합니다"
+            title="브라우저에서 릴리스 페이지를 열어 새 버전을 직접 내려받습니다 (자동 교체 안 함)"
             style={{
               width: '100%', fontSize: 12, cursor: 'pointer',
               background: '#2ea04322', border: '1px solid #2ea043', color: '#5fd97a',
               borderRadius: 6, padding: '6px 8px', marginBottom: 8, textAlign: 'left',
             }}>
-            🔔 새 버전 {manualUpdate.latestVersion} (수동 업데이트)
+            ⬆️ 새 버전 {manualUpdate.latestVersion} — 다운로드
           </button>
         )}
         {profiles.map(p => (
