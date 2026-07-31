@@ -1,6 +1,12 @@
 :root {
   color-scheme: dark;
-  font-family: "Segoe UI", system-ui, sans-serif;
+  /* "Segoe UI" and "Malgun Gothic" only exist on Windows. "Noto Sans CJK KR" /
+     NanumGothic are the family names actually installed on Linux (fonts-noto-cjk,
+     fonts-nanum) — "Noto Sans KR" is the webfont name and matches neither, so
+     without these two every named family misses on Ubuntu and Hangul lands
+     wherever fontconfig substitutes it. */
+  font-family: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", "NanumGothic",
+    system-ui, sans-serif;
   font-size: 14px;
 }
 

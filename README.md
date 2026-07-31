@@ -26,14 +26,43 @@ gcache가 버티는 양은 `gcache.size`(+`keep_pages_size`) ÷ **평균 writese
 ## 빌드
 
 ```bash
-# GUI (Wails)
-wails build          # → build/bin/gcachelens.exe
+# GUI (Wails) — Windows
+wails build                       # → build/bin/GCacheLens.exe
+
+# GUI (Wails) — Linux
+wails build -tags webkit2_41      # → build/bin/GCacheLens
 
 # CLI
 go build -o galctl.exe ./cmd/galctl
 ```
 
-요구사항: Go 1.25+, Node.js, `wails` CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`).
+요구사항: Go 1.25+, Node.js, `wails` CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`).
+
+### 리눅스 (Ubuntu 24.04 / 26.04)
+
+빌드 의존성:
+
+```bash
+sudo apt install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+```
+
+`-tags webkit2_41`은 **필수**다. Ubuntu가 24.04에서 `webkit2gtk-4.0`을 걷어냈는데 Wails v2는
+아직 pkg-config를 4.0으로 가리키고 있어서, 태그 없이는 `webkit2gtk-4.0.pc not found`로 실패한다.
+(`wails doctor`도 같은 4.0 누락을 경고하지만 `build`는 확인하지 않으니 무시해도 된다.)
+
+**크로스컴파일은 불가능하다.** Wails의 리눅스 백엔드는 cgo로 시스템 웹뷰를 링크하므로 각 타깃은
+그 OS에서 빌드해야 한다. 실행 측에는 `libwebkit2gtk-4.1-0`, `libgtk-3-0t64`, `libsoup-3.0-0`이
+필요한데(전체 `DT_NEEDED`는 glib/gtk3/webkit2gtk-4.1/soup3) Ubuntu 24.04+ 데스크톱에는 이미
+있고, 서버/최소설치라면 `sudo apt install libwebkit2gtk-4.1-0`. 릴리즈 페이지 열기(BrowserOpenURL)는
+`xdg-open`을 타므로 최소설치에는 `xdg-utils`도 필요하다. 폰트는 한글용 `fonts-noto-cjk`와
+이모지용 `fonts-noto-color-emoji`(없으면 라벨의 이모지가 ▯로 보인다) — 둘 다 데스크톱 설치엔 기본 포함.
+
+릴리즈 리눅스 바이너리는 CI가 **ubuntu-24.04**에서 빌드한다. 실행 가능 범위를 결정하는 관문이
+둘이고 더 빡빡한 쪽이 이긴다 — glibc 2.34(→22.04+)와 `libwebkit2gtk-4.1.so.0`(24.04는 기본,
+**22.04는 별도 설치 필요**). 22.04에도 SRU 백포트로 `libwebkit2gtk-4.1-0`(2.50.x)이 있어 실행은
+되지만 기본은 4.0 계열이라 직접 깔아야 하고, GTK 패키지명도 `libgtk-3-0t64`가 아니라 `libgtk-3-0`이다.
+26.04에서 직접 빌드한 바이너리는 그 머신의 최신 glibc에 링크되어 24.04에서 **실행되지 않으니**,
+배포에는 CI 산출물을 쓰고 로컬 빌드는 개발용으로만 쓴다.
 
 ## CLI 사용 (`galctl`)
 

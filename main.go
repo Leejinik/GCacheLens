@@ -28,6 +28,7 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 20, G: 24, B: 34, A: 1},
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
+		Linux:            linuxOptions(),
 		Bind: []interface{}{
 			app,
 		},
