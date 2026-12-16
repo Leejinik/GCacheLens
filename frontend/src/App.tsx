@@ -90,6 +90,7 @@ export default function AppRoot() {
   const [version, setVersion] = useState<string>('')
   const [manualUpdate, setManualUpdate] = useState<updater.UpdateInfo | null>(null)
   const [applying, setApplying] = useState<string | null>(null)
+  const [updateReason, setUpdateReason] = useState('') // why it was not auto-installed
   const [releaseNotes, setReleaseNotes] = useState<{version: string; notes: string} | null>(null)
 
   // Mount-once: show version, pop any stashed release notes, then run the
@@ -98,20 +99,23 @@ export default function AppRoot() {
     if (autoApplyFired) return
     autoApplyFired = true
     ;(async () => {
-      // One-time notice: auto-update changed to notify-only due to the corporate
-      // EDR policy. Fire-and-forget (native dialog, self-guarded to show once).
-      App.ShowUpdateModeNoticeOnce().catch(() => {})
       try { const v = await App.GetCurrentVersion(); if (v) setVersion(v) } catch {}
       try {
         const notes = await App.GetPendingReleaseNotes()
         if (notes?.version) setReleaseNotes({version: notes.version, notes: notes.notes ?? ''})
       } catch {}
-      // Notify-only update check: if a newer build exists, show a manual
-      // "download" pill. We never self-replace the running exe — endpoint
-      // security (EDR) quarantines self-updating binaries.
+      // Startup update: if a newer build exists the backend downloads it,
+      // verifies it and hands off to the new exe (applying=true → this app
+      // quits in a moment). If it could not auto-install, show the manual
+      // "update now" pill (blocked=true, reason in the tooltip).
       try {
         const r = await App.AutoUpdate()
-        if (r?.info?.available) setManualUpdate(r.info)
+        if (r?.applying) {
+          setApplying('새 버전 ' + (r.info?.latestVersion ?? '') + ' 설치 중… 잠시 후 다시 켜집니다')
+        } else if (r?.info?.available) {
+          setManualUpdate(r.info)
+          setUpdateReason(r.reason ?? '')
+        }
       } catch {}
     })()
   }, [])
@@ -119,10 +123,10 @@ export default function AppRoot() {
   const applyManualUpdate = async () => {
     if (!manualUpdate) return
     try {
-      setApplying('브라우저에서 다운로드 페이지를 엽니다… ' + (manualUpdate.latestVersion ?? ''))
-      await App.ApplyUpdate(manualUpdate) // opens the GitHub release page (no self-replace)
+      setApplying('새 버전 ' + (manualUpdate.latestVersion ?? '') + ' 설치 중… 잠시 후 다시 켜집니다')
+      await App.ApplyUpdate(manualUpdate) // installs and quits; on failure opens the release page
     } catch (e: any) {
-      setErr(typeof e === 'string' ? e : (e?.message ?? '다운로드 페이지 열기 실패')); setApplying(null)
+      setErr(typeof e === 'string' ? e : (e?.message ?? String(e))); setApplying(null)
     }
   }
 
@@ -204,13 +208,13 @@ export default function AppRoot() {
         {!applying && manualUpdate && (
           <button
             onClick={applyManualUpdate}
-            title="브라우저에서 릴리스 페이지를 열어 새 버전을 직접 내려받습니다 (자동 교체 안 함)"
+            title={(updateReason ? updateReason + '\n' : '') + '누르면 새 버전을 내려받아 설치하고 다시 켭니다'}
             style={{
               width: '100%', fontSize: 12, cursor: 'pointer',
               background: '#2ea04322', border: '1px solid #2ea043', color: '#5fd97a',
               borderRadius: 6, padding: '6px 8px', marginBottom: 8, textAlign: 'left',
             }}>
-            ⬆️ 새 버전 {manualUpdate.latestVersion} — 다운로드
+            ⬆️ 새 버전 {manualUpdate.latestVersion} — 지금 업데이트
           </button>
         )}
         {profiles.map(p => (
