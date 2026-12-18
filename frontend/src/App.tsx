@@ -1,5 +1,6 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
 import * as App from '../wailsjs/go/main/App'
+import {EventsOn} from '../wailsjs/runtime'
 import {updater} from '../wailsjs/go/models'
 import {Markdown} from './markdown'
 
@@ -107,11 +108,17 @@ export default function AppRoot() {
   const showInstalling = (info: updater.UpdateInfo) => {
     setApplying('새 버전 ' + (info?.latestVersion ?? '') + ' 설치 중… 잠시 후 다시 켜집니다')
     window.clearTimeout(installTimer.current)
-    installTimer.current = window.setTimeout(() => {
+    const giveUp = () => {
+      window.clearTimeout(installTimer.current)
+      offCancelled()
       setApplying(null)
       setManualUpdate(info)
       setUpdateStuck(true)
-    }, INSTALL_STUCK_MS)
+    }
+    // The backend stays open (and emits this) when the installer died before
+    // this app quit; otherwise the timer covers a quit that was blocked.
+    const offCancelled = EventsOn('update:cancelled', giveUp)
+    installTimer.current = window.setTimeout(giveUp, INSTALL_STUCK_MS)
   }
   const [releaseNotes, setReleaseNotes] = useState<{version: string; notes: string} | null>(null)
 
