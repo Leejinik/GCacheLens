@@ -78,6 +78,9 @@ func releaseAssetName() string {
 		// e.g. GCacheLens-linux-amd64. GOARCH keeps this honest if an arm64
 		// job is ever added to the workflow.
 		return "GCacheLens-linux-" + runtime.GOARCH
+	case "darwin":
+		// One universal .app (Intel + Apple Silicon), zipped by the macOS job.
+		return "GCacheLens-macos-universal.zip"
 	default:
 		return "GCacheLens.exe"
 	}
